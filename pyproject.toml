@@ -1,0 +1,6 @@
+[project]
+name = "puppy-crawl"
+version = "1.1.0"
+description = "小狗抓取：网页转 AI 干净 Markdown/JSON，遵守 robots（无广告）"
+requires-python = ">=3.9"
+dependencies = []
