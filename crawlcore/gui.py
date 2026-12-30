@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .core import CrawlConfig, Crawler
-from . import extract_plus
+from . import extract_plus, rag_plus
 
 LIGHT = {"bg": "#ffffff", "fg": "#1a1a1a", "panel": "#f3f4f6"}
 DARK = {"bg": "#1e1e1e", "fg": "#eeeeee", "panel": "#2a2a2a"}
@@ -113,6 +113,18 @@ def run_gui():
         show(extract_plus.report_markdown(r["report"]),
              f"爬取报告：成功 {r['report']['pages_ok']}，失败 {r['report']['pages_failed']}")
 
+    def do_llms():
+        r = rag_plus.discover_llms(make_crawler(), urls()[0])
+        text = "\n".join(l["url"] for sec in r["sections"] for l in sec["links"])
+        show(text or "（llms.txt 里没有链接）",
+             f"llms.txt：{r['title']}，{r['link_count']} 个链接")
+
+    def do_chunk():
+        pg = make_crawler().fetch_page(urls()[0])
+        chunks = rag_plus.chunk_markdown(pg["markdown"])
+        show(json.dumps(chunks, ensure_ascii=False, indent=2),
+             f"RAG 分块 {len(chunks)} 块，token 估算 {sum(c['tokens_est'] for c in chunks)}")
+
     def do_json():
         pg = make_crawler().fetch_page(urls()[0])
         show(json.dumps(pg, ensure_ascii=False, indent=2), "结构化 JSON 已生成")
@@ -140,6 +152,8 @@ def run_gui():
                       ("结构化 JSON", lambda: run_async(do_json, "抽取")),
                       ("站点地图", lambda: run_async(do_map, "站点地图")),
                       ("爬取报告", lambda: run_async(do_report, "爬取报告")),
+                      ("llms.txt", lambda: run_async(do_llms, "llms.txt 发现")),
+                      ("RAG分块", lambda: run_async(do_chunk, "RAG分块")),
                       ("保存结果", save), ("深/浅色", toggle_theme)]:
         ttk.Button(actions, text=label, command=fn).pack(side="left", padx=4, pady=6)
 

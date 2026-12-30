@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urldefrag, urljoin, urlparse, urlunparse
+from urllib.parse import parse_qsl, urldefrag, urlencode, urljoin, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 
@@ -32,7 +32,9 @@ MAX_BYTES = 5 * 1024 * 1024
 
 
 class CrawlError(Exception):
-    pass
+    def __init__(self, message="", retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after  # 服务器 Retry-After 秒数（429/503），重试时遵守
 
 
 class RobotsDisallowed(CrawlError):
@@ -93,7 +95,12 @@ def normalize_url(url: str) -> str:
     if port and not ((p.scheme == "http" and port == 80) or (p.scheme == "https" and port == 443)):
         host = f"{host}:{port}"
     path = p.path or "/"
-    return urlunparse((p.scheme.lower(), host, path, "", p.query, ""))
+    # 去掉跟踪参数再去重：同一页带不同 utm_* 不重复抓（其余参数原序保留）
+    query = urlencode([(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+                       if not k.lower().startswith("utm_")
+                       and k.lower() not in ("fbclid", "gclid", "dclid", "msclkid",
+                                             "mc_cid", "mc_eid", "igshid", "spm")])
+    return urlunparse((p.scheme.lower(), host, path, "", query, ""))
 
 
 def same_domain(a: str, b: str) -> bool:
@@ -423,6 +430,9 @@ def extract(html: str, url: str = "") -> dict:
         if link.attrs.get("rel") == "canonical" and link.attrs.get("href"):
             meta["canonical"] = urljoin(url, link.attrs["href"])
     title = title or meta.get("og:title", "")
+    if not title:  # 无 <title> 时用首个 H1 兜底（很多文档页只有 H1）
+        h1 = root.first("h1")
+        title = _clean_ws(h1.text()) if h1 is not None else ""
     description = meta.get("description") or meta.get("og:description", "")
     author = meta.get("author") or meta.get("article:author", "")
     published = (meta.get("article:published_time") or meta.get("date")
@@ -485,6 +495,48 @@ def parse_sitemap(content: str, base_url: str = "") -> dict:
             parent_is_index = root.tag.rsplit("}", 1)[-1].lower() == "sitemapindex"
             (sitemaps if parent_is_index else urls).append(normalize_url(loc))
     return {"urls": list(dict.fromkeys(urls)), "sitemaps": list(dict.fromkeys(sitemaps))}
+
+
+def _parse_retry_after(value):
+    """解析 Retry-After（秒数或 HTTP 日期），返回秒数或 None。"""
+    if not value:
+        return None
+    value = str(value).strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        from email.utils import parsedate_to_datetime
+        import datetime
+        dt = parsedate_to_datetime(value)
+        if dt is not None:
+            return max(0.0, (dt - datetime.datetime.now(dt.tzinfo)).total_seconds())
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _page_from_markdown(md: str, url: str) -> dict:
+    """站点自愿返回的 Markdown 直接成页：标题取首个 H1，链接从 md 里抽。"""
+    md = md.strip() + "\n"
+    m = re.search(r"^#\s+(.+)$", md, re.M)
+    title = _clean_ws(m.group(1)) if m else ""
+    text = _clean_ws(re.sub(r"[#>*`|\[\]()!-]", " ", md))
+    links, seen = [], set()
+    for label, href in re.findall(r"(?<!!)\[([^\]]*)\]\(([^)\s]+)\)", md):
+        if href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        abs_url = normalize_url(urljoin(url, href))
+        if abs_url not in seen:
+            seen.add(abs_url)
+            links.append({"url": abs_url, "text": label.strip(),
+                          "internal": same_domain(url, abs_url)})
+    images = [{"url": urljoin(url, src), "alt": alt.strip()}
+              for alt, src in re.findall(r"!\[([^\]]*)\]\(([^)\s]+)\)", md)]
+    return {"url": url, "title": title, "description": "", "author": "",
+            "published": "", "markdown": md, "text": text,
+            "word_count": len(text.split()) + len(re.findall(r"[一-鿿]", text)),
+            "links": links, "images": images,
+            "metadata": {"served_as": "text/markdown"}}
 
 
 # ---------------------------------------------------------------- 缓存
@@ -625,7 +677,9 @@ class Crawler:
         _p, robots_delay, _s = self._robots_for(url) if self.cfg.respect_robots else (None, 0, [])
         self._throttle(url, robots_delay)
         headers = {"User-Agent": self.cfg.user_agent,
-                   "Accept": "text/html,application/xhtml+xml"}
+                   # 礼貌内容协商：站点自愿提供 Markdown（llms.txt/.md/Markdown for
+                   # Agents）就用它，否则回 HTML；不是绕过手段，robots/限速不变
+                   "Accept": "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.8"}
         if self.cache:
             etag, last_mod = self.cache.validators(url)
             if etag:
@@ -639,7 +693,8 @@ class Crawler:
                 final_url = resp.geturl()
                 validate_url(final_url, allow_local=self.cfg.allow_local)
                 ctype = resp.headers.get_content_type()
-                if ctype not in ("text/html", "application/xhtml+xml", "text/plain"):
+                if ctype not in ("text/html", "application/xhtml+xml", "text/plain",
+                                 "text/markdown", "text/x-markdown"):
                     raise CrawlError(f"{url} 不是 HTML（{ctype}），跳过；PDF/图片等暂不支持")
                 raw = resp.read(MAX_BYTES + 1)
                 if len(raw) > MAX_BYTES:
@@ -659,12 +714,18 @@ class Crawler:
                 raise CrawlError(
                     f"{url} 返回 {e.code}：可能需要登录或有访问限制。"
                     "小狗抓取不绕付费墙/登录，请在浏览器里正常打开确认。") from e
+            retry_after = _parse_retry_after(e.headers.get("Retry-After") if e.headers else None)
             if e.code == 429:
-                raise CrawlError(f"{url} 返回 429 限流：请加大 --delay 后再试") from e
-            raise CrawlError(f"{url} 返回 HTTP {e.code}") from e
+                raise CrawlError(f"{url} 返回 429 限流：请加大 --delay 后再试",
+                                 retry_after=retry_after) from e
+            raise CrawlError(f"{url} 返回 HTTP {e.code}", retry_after=retry_after) from e
         except URLError as e:
             raise CrawlError(f"抓取失败 {url}：{e.reason}") from e
-        data = extract(html, final_url)
+        if ctype in ("text/markdown", "text/x-markdown") or (
+                ctype == "text/plain" and html.lstrip().startswith("#")):
+            data = _page_from_markdown(html, final_url)
+        else:
+            data = extract(html, final_url)
         data.update({"status": status, "cached": False, "unchanged": False})
         if self.cache:
             changed = self.cache.put(url, data, etag, last_mod)

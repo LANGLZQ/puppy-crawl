@@ -134,13 +134,19 @@ def fetch_with_retry(crawler, url, retries=2, backoff=1.0, sleep=time.sleep):
         except CrawlError as exc:
             if attempt > retries or not _retryable(exc):
                 raise
-            sleep(min(float(backoff) * (2 ** (attempt - 1)), 30.0))
+            # 服务器给了 Retry-After 就遵守它（Crawlee 式节流），上限 120s 防挂死
+            wait = getattr(exc, "retry_after", None)
+            sleep(min(float(wait), 120.0) if wait else
+                  min(float(backoff) * (2 ** (attempt - 1)), 30.0))
 
 
-def crawl_with_retry(crawler, seed, retries=2, backoff=1.0, sleep=time.sleep):
+def crawl_with_retry(crawler, seed, retries=2, backoff=1.0, sleep=time.sleep,
+                     include="", exclude=""):
     """整站 BFS（限深/限页/同域/robots/限速同 core）+ 每页重试 + 报告数据。"""
     cfg = crawler.cfg
     seed = validate_url(seed, allow_local=cfg.allow_local)
+    inc = re.compile(include) if include else None
+    exc_re = re.compile(exclude) if exclude else None
     queue, visited = deque([(seed, 0)]), set()
     pages, errors, blocked, attempts = [], [], [], {}
     while queue and len(pages) + len(errors) < cfg.max_pages:
@@ -171,6 +177,9 @@ def crawl_with_retry(crawler, seed, retries=2, backoff=1.0, sleep=time.sleep):
                 continue
             if urlparse(nxt).scheme not in ("http", "https"):
                 continue
+            path = urlparse(nxt).path
+            if (inc and not inc.search(path)) or (exc_re and exc_re.search(path)):
+                continue  # Firecrawl include/exclude 式路径过滤（种子页本身不受限）
             queue.append((nxt, depth + 1))
     result = {"seed": seed, "pages": pages, "errors": errors,
               "blocked_by_robots": blocked, "attempts": attempts}

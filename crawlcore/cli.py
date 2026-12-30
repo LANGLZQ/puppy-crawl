@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .core import CrawlConfig, CrawlError, Crawler, VERSION, extract
-from . import extract_plus
+from . import extract_plus, feed_plus, rag_plus
 
 
 def _add_common(p):
@@ -17,10 +17,14 @@ def _add_common(p):
     p.add_argument("--cache", default="", help="缓存目录（启用 ETag/增量）")
     p.add_argument("--allow-local", action="store_true", help="允许本机/内网地址（仅自检）")
     p.add_argument("--no-same-domain", action="store_true", help="允许跟随外站链接")
-    p.add_argument("--format", choices=["md", "json"], default="md")
+    p.add_argument("--format", choices=["md", "json", "jsonl", "csv"], default="md")
+    p.add_argument("--dedup", action="store_true",
+                   help="精确+近重复去重（保留首篇，丢弃的在 stderr 明说）")
     p.add_argument("-o", "--out", default="", help="输出到文件/目录")
     p.add_argument("--retries", type=int, default=2, help="瞬时失败重试次数（429/5xx/网络，默认2；robots/401/403不重试）")
     p.add_argument("--report", default="", help="爬取报告 Markdown 输出路径")
+    p.add_argument("--include", default="", help="crawl 只跟随路径匹配此正则的链接")
+    p.add_argument("--exclude", default="", help="crawl 不跟随路径匹配此正则的链接")
 
 
 def _crawler(args):
@@ -31,6 +35,22 @@ def _crawler(args):
 
 
 def _emit_pages(pages, errors, blocked, args):
+    if getattr(args, "dedup", False) and len(pages) > 1:
+        pages, dropped = feed_plus.dedup_pages(pages)
+        for d in dropped:
+            print(f"[去重:{d['kind']} 相似度{d['similarity']}] {d['url']} "
+                  f"≈ {d['dup_of']}", file=sys.stderr)
+    if args.format in ("jsonl", "csv"):
+        text = (feed_plus.pages_to_jsonl(pages) if args.format == "jsonl"
+                else feed_plus.pages_to_csv(pages))
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"已写 {args.out}（{len(pages)} 页，{args.format}）")
+        else:
+            print(text, end="")
+        for e in errors:
+            print(f"[错误] {e['url']}: {e['error']}", file=sys.stderr)
+        return
     if args.format == "json":
         text = json.dumps({"pages": pages, "errors": errors,
                            "blocked_by_robots": blocked}, ensure_ascii=False, indent=2)
@@ -142,15 +162,31 @@ def main(argv=None):
     p.add_argument("url"); p.add_argument("--limit", type=int, default=500); _add_common(p)
 
     p = sub.add_parser("extract", help="单页结构化抽取（或 --html 本地文件）")
-    p.add_argument("url", nargs="?"); p.add_argument("--html", default=""); _add_common(p)
+    p.add_argument("url", nargs="?"); p.add_argument("--html", default="")
+    p.add_argument("--frontmatter", action="store_true", help="输出带 YAML frontmatter（存笔记库）")
+    p.add_argument("--query", default="", help="BM25 聚焦：只保留与关键词最相关的段落")
+    p.add_argument("--citations", action="store_true",
+                   help="链接转编号引用 [n] + 文末 References")
+    _add_common(p)
 
     p = sub.add_parser("map", help="站点地图：sitemap发现+路径过滤+robots标注（不抓正文）")
     p.add_argument("url"); p.add_argument("--limit", type=int, default=500)
-    p.add_argument("--include", default="", help="路径包含正则"); p.add_argument("--exclude", default="", help="路径排除正则")
     _add_common(p)
     p = sub.add_parser("template", help="结构化抽取模板 article/product/list/table/links")
     p.add_argument("url", nargs="?"); p.add_argument("--html", default="")
     p.add_argument("--template", default="article", choices=list(extract_plus.TEMPLATES))
+    _add_common(p)
+    p = sub.add_parser("llms", help="发现并解析站点 /llms.txt 索引（守 robots）")
+    p.add_argument("url"); _add_common(p)
+    p = sub.add_parser("chunk", help="单页/本地 HTML 标题感知 RAG 分块（JSON）")
+    p.add_argument("url", nargs="?"); p.add_argument("--html", default="")
+    p.add_argument("--max-chars", type=int, default=1200); _add_common(p)
+    p = sub.add_parser("jsonld", help="抽取页面 JSON-LD 结构化数据")
+    p.add_argument("url", nargs="?"); p.add_argument("--html", default=""); _add_common(p)
+    p = sub.add_parser("feed", help="RSS/Atom/JSON Feed 发现+解析（守 robots，不猜路径）")
+    p.add_argument("url", nargs="?"); p.add_argument("--file", default="")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--urls-only", action="store_true", help="只列条目 URL（喂给 batch）")
     _add_common(p)
     sub.add_parser("demo", help="本地演示站自检")
     sub.add_parser("gui", help="打开图形界面")
@@ -164,7 +200,8 @@ def main(argv=None):
         if args.cmd == "demo":
             run_demo()
         elif args.cmd == "crawl":
-            r = extract_plus.crawl_with_retry(_crawler(args), args.url, retries=args.retries)
+            r = extract_plus.crawl_with_retry(_crawler(args), args.url, retries=args.retries,
+                                              include=args.include, exclude=args.exclude)
             _emit_pages(r["pages"], r["errors"], r["blocked_by_robots"], args)
             print(extract_plus.report_markdown(r["report"]), file=sys.stderr)
             if args.report:
@@ -210,7 +247,82 @@ def main(argv=None):
                 pages, errors = [pg], []
             else:
                 parser.error("extract 需要 URL 或 --html 文件")
-            _emit_pages(pages, errors, [], args)
+            if args.citations:
+                c = feed_plus.citations(pages[0]["markdown"])
+                if args.out:
+                    Path(args.out).write_text(c["markdown"], encoding="utf-8")
+                    print(f"已写 {args.out}")
+                else:
+                    print(c["markdown"])
+                print(f"[引用] {c['reference_count']} 条", file=sys.stderr)
+            elif args.query:
+                f = rag_plus.focus_markdown(pages[0]["markdown"], args.query)
+                print(f["focused"] or f"（{f['note']}）")
+                print(f"[聚焦] 保留 {f['kept']}/{f['total']} 段", file=sys.stderr)
+            elif args.frontmatter and args.format == "md":
+                text = rag_plus.frontmatter(pages[0])
+                if args.out:
+                    Path(args.out).write_text(text, encoding="utf-8"); print(f"已写 {args.out}")
+                else:
+                    print(text)
+            else:
+                _emit_pages(pages, errors, [], args)
+        elif args.cmd == "llms":
+            r = rag_plus.discover_llms(_crawler(args), args.url)
+            print(json.dumps(r, ensure_ascii=False, indent=2) if args.format == "json"
+                  else "\n".join(l["url"] for sec in r["sections"] for l in sec["links"]))
+            print(f"llms.txt：{r['title']}，{r['link_count']} 个链接"
+                  f"（站内 {r['internal_links']}）", file=sys.stderr)
+        elif args.cmd == "chunk":
+            if args.html:
+                from .core import extract as _ex
+                md = _ex(Path(args.html).read_text(encoding="utf-8"), args.url or "")["markdown"]
+            elif args.url:
+                pg, _n = extract_plus.fetch_with_retry(_crawler(args), args.url, retries=args.retries)
+                md = pg["markdown"]
+            else:
+                parser.error("chunk 需要 URL 或 --html 文件")
+            chunks = rag_plus.chunk_markdown(md, args.max_chars)
+            print(json.dumps(chunks, ensure_ascii=False, indent=2))
+            print(f"分块 {len(chunks)}，token 估算合计 "
+                  f"{sum(c['tokens_est'] for c in chunks)}", file=sys.stderr)
+        elif args.cmd == "jsonld":
+            if args.html:
+                html = Path(args.html).read_text(encoding="utf-8")
+            elif args.url:
+                html, _u = extract_plus.fetch_html(_crawler(args), args.url)
+            else:
+                parser.error("jsonld 需要 URL 或 --html 文件")
+            print(json.dumps(rag_plus.json_ld(html), ensure_ascii=False, indent=2))
+        elif args.cmd == "feed":
+            if args.file:
+                r = feed_plus.parse_feed(
+                    Path(args.file).read_text(encoding="utf-8"), args.url or "")
+                r["entries"] = r["entries"][:max(1, args.limit)]
+                r["entry_count"] = len(r["entries"])
+            elif args.url:
+                r = feed_plus.fetch_feed(_crawler(args), args.url, limit=args.limit)
+            else:
+                parser.error("feed 需要 URL 或 --file 文件")
+            if args.urls_only:
+                text = "\n".join(e["link"] for e in r["entries"] if e["link"])
+            elif args.format in ("json", "jsonl"):
+                text = (json.dumps(r, ensure_ascii=False, indent=2)
+                        if args.format == "json" else
+                        "".join(json.dumps(e, ensure_ascii=False) + "\n"
+                                for e in r["entries"]))
+            else:
+                text = "\n".join(
+                    f"- [{e['title'] or e['link']}]"
+                    f"({e['link']}) {e['published']}".rstrip()
+                    for e in r["entries"])
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                print(f"已写 {args.out}（{r['entry_count']} 条）")
+            else:
+                print(text)
+            print(f"feed：{r.get('title','')}（{r['format']}），"
+                  f"{r['entry_count']} 条", file=sys.stderr)
         elif args.cmd == "map":
             r = extract_plus.site_map(_crawler(args), args.url, limit=args.limit,
                                       include=args.include, exclude=args.exclude)
