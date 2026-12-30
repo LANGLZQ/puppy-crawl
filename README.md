@@ -55,3 +55,16 @@ python build.py                           # PyInstaller 打包（需 pip install
 - `python puppy_crawl.py template --html page.html --template table`（article/product/list/table/links）。
 - crawl/batch 默认 `--retries 2` 瞬时失败退避重试（robots/401/403 不重试），`--report report.md` 写爬取报告。
 - GUI 新增「站点地图」「爬取报告」。短板：product 价格为正文正则需人工核对；仍无 JS 渲染。
+
+## 本轮新增（未升版）
+- `python puppy_crawl.py llms https://example.com/`：发现解析 /llms.txt 索引（robots 拒绝则不抓；没有则诚实报错）。
+- `python puppy_crawl.py chunk <url|--html f> --max-chars 1200`：标题感知 RAG 分块 JSON（标题路径、token 估算；估算非精确计数）。
+- `python puppy_crawl.py jsonld <url|--html f>`：抽 JSON-LD 结构化数据。
+- `extract --frontmatter` 存笔记库；`extract --query 关键词` BM25 聚焦相关段落。
+- `crawl --include '^/docs/' --exclude '/tag/'` 路径过滤；请求礼貌协商 text/markdown（站点自愿才返回）；429 遵守 Retry-After；跟踪参数自动去重。
+
+## 本轮新增（未升版，feed/引用/去重/导出）
+- `python puppy_crawl.py feed https://example.com/`：发现页面声明的 RSS/Atom/JSON Feed 并解析条目（守 robots、不猜路径；`--urls-only` 只列 URL 喂 batch，`--file feed.xml` 解析本地文件，`--format json/jsonl`）。
+- `extract --citations`：链接转编号引用 [n] + 文末 References。
+- `crawl/batch --dedup`：精确+近重复去重（保留首篇，丢弃明说）；`--format jsonl` 一行一页、`--format csv` 元数据表。
+- 短板：feed 只读已声明链接（站方没声明就找不到，不猜路径）；去重两两比较适合小批量；CSV 不含正文。

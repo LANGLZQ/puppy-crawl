@@ -72,3 +72,27 @@ Mozilla Readability 为 Apache-2.0——本项目均未引入其代码，只借�
 - trafilatura（Apache-2.0）：正文/元数据/sitemap → 已有抽取之上补 table/list 模板。
 - Readability/Jina Reader：去噪打分、单页 Markdown/JSON 切换 → 已有，模板复用。
 许可证：只学公开功能概念自写，未复制源码；不绕付费墙/登录/robots。
+
+## 本轮调研（2026-12-23 晚，browser.search 真实搜索 7 组，只学优点自写）
+搜了谁（网络热门+GitHub）：Firecrawl、Crawl4AI、Jina Reader、Browser Use、Tavily、Apify/Crawlee（JS+Python）、Scrapy、trafilatura、newspaper4k、goose3、readability-lxml、Mozilla Readability、Defuddle、Obsidian Web Clipper、MarkDownload/MarkSnip、Turndown/html2text/markdownify、pandoc、ScrapeGraphAI、llm-scraper、Spider(spider-rs)、Scrapling、Katana、Colly、StormCrawler、Maxun、Anakin、Exa/Tavily Extract、MarkItDown/Docling、website2md、llms.txt 提案与 Cloudflare Markdown for Agents。
+- Firecrawl（AGPL-3.0 核心）：scrape/crawl/map/extract、onlyMainContent、include/exclude 路径、缓存新鲜度 → 本轮学 crawl 路径过滤（--include/--exclude）；JS渲染/代理/反反爬故意不做。
+- Crawl4AI（Apache-2.0）：fit Markdown、BM25 内容过滤、按主题/句子分块 chunking、CSS/XPath/LLM schema、引用编号、deep crawl BFS/DFS/best-first → 本轮学 BM25-lite 聚焦（--query）+ 标题感知 RAG 分块（chunk）；不做 Playwright/LLM 抽取/stealth。
+- Jina Reader（Apache-2.0）：URL 前缀转 Markdown、frontmatter、token 预算 → 学 YAML frontmatter 导出（--frontmatter）与 token 估算标注；不做云服务/搜索端点。
+- Crawlee/Apify（Apache-2.0）：respectRobotsTxtFile、Crawl-delay、429+Retry-After 节流、maxRequestsPerCrawl、sitemap loader、持久队列 → 学 Retry-After 退避（此前只指数退避）；不做代理池/会话轮换绕封。
+- trafilatura/newspaper4k/goose3（Apache/MIT）：正文+元数据、语言/作者/日期 → 已有，补 JSON-LD 结构化数据抽取（Readability 路线此前明确没做）。
+- Defuddle/Obsidian Web Clipper（MIT）：本地抽取、元数据 frontmatter 存笔记 → 学 frontmatter；MarkDownload 的链接样式可配 → 暂不做。
+- llms.txt 提案 + Cloudflare Markdown for Agents：站点 /llms.txt 索引、Accept: text/markdown 内容协商、.md 双生页 → 学 llms 命令发现解析 + 请求时礼貌协商 Markdown（服务器自愿返回才用，仍守 robots/限速）；不把协商当绕过手段。
+- ScrapeGraphAI/llm-scraper（MIT）：自然语言/schema 抽 JSON → 需 LLM/Key，与纯标准库无 Key 定位冲突，不做；已有确定性模板。
+- Scrapy（BSD）：ROBOTSTXT_OBEY/限速/去重 → 补跟踪参数（utm_*/fbclid/gclid 等）规范化去重，同一页不重复抓。
+许可证：以上只借鉴公开功能概念，全部自写，未复制源码；无广告/会员；不绕 robots/付费墙/登录/反爬。
+
+## 本轮调研（2026-12-23 助手四 feed/引用/去重/导出轮，browser.search 真实搜索 7 组，只学优点自写）
+搜了谁（网络+GitHub）：trafilatura（feeds 模块）、feedparser、feedscout、rss-tools/rssfind、feedtrail、RSS Finder/pol、ForgeRSS、Apify RSS Feed Reader、scrape.ly RSS Feed Scraper、Crawl4AI（编号引用）、searxNcrawl（Markdown 去重）、Scrapy（feed exports/item pipeline 去重）、Firecrawl（change tracking/monitor）、MeshArc、web_extract/cute-web-scraper（CSS 选择器抽取）、langdetect/langid、RAG 数据集管线（SHA-256+shingle Jaccard/MinHash 去重、JSONL 导出）。
+- trafilatura（Apache-2.0）/feedscout：sitemap 之外还有 feed 一条发现路——页面 <link rel=alternate> 声明 RSS/Atom/JSON Feed，feed 是站方主动给的更新流，比爬链接更礼貌更准 → 本轮落地 feed 命令（发现+解析，--urls-only 喂 batch）；feedscout 的「猜常见路径」故意不学（对站方多打无谓请求），只读已声明链接+feed 样式锚点。
+- feedparser/feedtrail/pol：RSS/Atom/RDF/JSON Feed 归一化成 title/link/date/author/summary/categories，日期转 UTC ISO → 自写标准库解析（ElementTree+JSON），含 XXE 防护（ENTITY 声明拒绝）、跟踪参数去重；不学 pol 的全文抓取代理/ForgeRSS 的反爬突破（违背定位）。
+- Crawl4AI（Apache-2.0）：链接转编号引用+文末参考列表，LLM 更易溯源 → extract --citations（同 URL 同号、代码块/图片不动）。
+- Scrapy（BSD）：feed exports 一键 JSON/JSONL/CSV、pipeline 去重丢弃并留痕 → --format jsonl/csv（CSV 只放元数据，正文不进单元格）+ crawl/batch --dedup。
+- RAG 管线/searxNcrawl：精确哈希+近重复（shingle Jaccard≥0.85）两级去重、丢弃要明说不静默 → dedup_pages（exact/near 标注 dup_of 与相似度）；MinHash LSH 大规模版不做（本地小批量两两比够用，短板明说）。
+- Firecrawl change tracking/MeshArc：快照 diff 报 same/changed/new → 已有 ETag/哈希增量覆盖大半，完整 diff 报告留待后续大更新，本轮不做。
+- CSS 选择器抽取（web_extract/cute-web-scraper）：字段映射抽表很强，但已有 template 模板部分覆盖；自写完整 CSS 引擎成本高，留待后续，本轮不做；其 stealth/反检测层明确不学。
+许可证：只借鉴公开功能概念，全部自写，未复制源码；无广告/会员；不绕 robots/付费墙/登录/反爬。
